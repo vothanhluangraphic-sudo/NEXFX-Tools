@@ -1,0 +1,50 @@
+#target photoshop
+app.bringToFront();
+(function(){
+if(!app.documents.length){alert('Open a PSD first.');return;}
+var src=app.activeDocument, nodes=[], roots=[], units=[], jobs=[], current={}, doc=null, progress=null, done=0, cancelled=false, error='', old=app.displayDialogs;
+if(src.mode!==DocumentMode.RGB || src.bitsPerChannel===BitsPerChannelType.THIRTYTWO){alert('Use RGB 8-bit or 16-bit for PNG export.');return;}
+function clean(s){s=s.replace(/[\\\/:*?"<>|\x00-\x1f]/g,'_').replace(/[. ]+$/g,'');return /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(s)?'_'+s:s||'Untitled';}
+function clipped(l){var r=new ActionReference();r.putIdentifier(charIDToTypeID('Lyr '),l.id);var d=executeActionGet(r),k=stringIDToTypeID('group');return d.hasKey(k)&&d.getBoolean(k);}
+function scan(c,parent,visible,path){var a=[],names={};for(var i=0;i<c.layers.length;i++){var l=c.layers[i],g=l.typename==='LayerSet',name=clean(l.name),base=name,j=1;while(names['$'+name.toLowerCase()])name=base+'_'+j++;names['$'+name.toLowerCase()]=true;var n={id:nodes.length,src:l,parent:parent,group:g,visible:l.visible,effective:visible&&l.visible,name:name,path:path,clip:clipped(l),children:[],mode:g?0:0,clips:[]};nodes.push(n);a.push(n);if(g)n.children=scan(l,n,n.effective,path.concat([name]));}for(var i=a.length-1;i>=0;i--){if(!a[i].clip){var j=i-1;while(j>=0&&a[j].clip){a[i].clips.push(a[j]);j--;}}}return a;}
+try{roots=scan(src,null,true,[]);}catch(e){alert('Cannot scan clipping relationships: '+e.message);return;}
+// Capture Photoshop Layers-panel selection before opening the dialog.
+function selectedIDs(){var ids={},r=new ActionReference(),k=stringIDToTypeID('targetLayersIDs');try{r.putProperty(charIDToTypeID('Prpr'),k);r.putEnumerated(charIDToTypeID('Dcmn'),charIDToTypeID('Ordn'),charIDToTypeID('Trgt'));var d=executeActionGet(r);if(d.hasKey(k)){var a=d.getList(k);for(var i=0;i<a.count;i++)ids[a.getReference(i).getIdentifier()]=true;if(a.count)return ids;}}catch(e){}ids[src.activeLayer.id]=true;return ids;}
+var psSelection=selectedIDs();
+function baseNode(n){if(!n.clip)return n;var a=n.parent?n.parent.children:roots;for(var i=0;i<a.length;i++)for(var j=0;j<a[i].clips.length;j++)if(a[i].clips[j]===n)return a[i];return n;}
+var selectedNodes=[],seen={};for(var si=0;si<nodes.length;si++)if(psSelection[nodes[si].src.id]){var sn=baseNode(nodes[si]);if(!seen[sn.id]){seen[sn.id]=true;selectedNodes.push(sn);}}
+var w=new Window('dialog','NEXFX | Smart PNG Export 4.2');w.alignChildren='fill';w.margins=16;
+w.add('statictext',undefined,'NEXFX  /  SMART EXPORT').graphics.font=ScriptUI.newFont('Arial','BOLD',19);
+w.add('statictext',undefined,src.width.as('px')+' x '+src.height.as('px')+' px | Full canvas | Alpha | Effects');
+var opts=w.add('group');var visible=opts.add('checkbox',undefined,'Visible only');visible.value=true;var folders=opts.add('checkbox',undefined,'Group folders');folders.value=true;var open=opts.add('checkbox',undefined,'Open output');open.value=true;
+var speedRow=w.add('group');speedRow.add('statictext',undefined,'PNG speed:');var speed=speedRow.add('dropdownlist',undefined,['Fast (0)','Balanced (3)','Small size (9)']);speed.selection=0;
+var list=w.add('listbox',undefined,[],{numberOfColumns:3,showHeaders:true,columnTitles:['Group / Layer','Export mode','Clipping'],columnWidths:[340,155,100],multiselect:true});list.preferredSize=[620,320];
+var actions=w.add('group');actions.add('statictext',undefined,'Set selected rows:');var mode=actions.add('dropdownlist',undefined,['Merge / Export','Separate Layers','Both','Skip']);mode.selection=0;var set=actions.add('button',undefined,'Apply');
+var quick=w.add('group');var merge=quick.add('button',undefined,'Merge all');var separate=quick.add('button',undefined,'Separate all');var skip=quick.add('button',undefined,'Skip all');
+var selRow=w.add('group');var only=selRow.add('checkbox',undefined,'Selected in Photoshop only');var selectBtn=selRow.add('button',undefined,'Select to Export PNG ('+selectedNodes.length+')');selectBtn.helpTip='Use layers/groups selected in Photoshop before opening this script. Selected groups export as one PNG by default.';
+var info=w.add('statictext',undefined,'');info.preferredSize.width=620;
+function supported(n){if(n.group)return true;var k=n.src.kind;return k===LayerKind.NORMAL||k===LayerKind.TEXT||k===LayerKind.SMARTOBJECT||k===LayerKind.SOLIDFILL||k===LayerKind.GRADIENTFILL||k===LayerKind.PATTERNFILL;}
+function plan(a){for(var i=0;i<a.length;i++){var n=a[i];if(n.clip||n.mode===3||(visible.value&&!n.effective))continue;if(n.group){if(n.mode===0||n.mode===2)jobs.push(n);if(n.mode===1||n.mode===2)plan(n.children);}else if(supported(n))jobs.push(n);}}
+function rebuild(){jobs=[];if(only.value){for(var i=0;i<selectedNodes.length;i++){var n=selectedNodes[i],p=n.parent,covered=false;while(p){if(seen[p.id]&&p.mode!==3){covered=true;break;}p=p.parent;}if(!covered)plan([n]);}}else plan(roots);info.text=jobs.length+' PNG files planned | Clipping masks automatically included';}
+function rows(a,depth){for(var i=0;i<a.length;i++){var n=a[i];if(n.clip)continue;var prefix='';for(var j=0;j<depth;j++)prefix+='    ';var item=list.add('item',prefix+(n.group?'[+] ':'')+n.src.name+(!n.effective?' [hidden]':''));item.node=n;n.row=item;if(item.subItems&&item.subItems.length>=2){item.subItems[0].text=label(n);item.subItems[1].text=n.clips.length?'+'+n.clips.length:'-';}else item.text+=' | '+label(n)+' | +'+n.clips.length;if(n.group)rows(n.children,depth+1);}}
+function label(n){return n.mode===3?'Skip':!n.group?(supported(n)?'Export':'Unsupported'):['Merge Group','Separate Layers','Both','Skip'][n.mode];}
+function change(n,m){n.mode=n.group?m:(m===3?3:0);if(n.row){if(n.row.subItems&&n.row.subItems.length)n.row.subItems[0].text=label(n);else n.row.text=n.src.name+" | "+label(n)+" | +"+n.clips.length;}}
+rows(roots,0);rebuild();visible.onClick=rebuild;only.onClick=rebuild;
+selectBtn.onClick=function(){only.value=true;visible.value=false;for(var i=0;i<list.items.length;i++)list.items[i].selected=false;for(var i=0;i<selectedNodes.length;i++){var n=selectedNodes[i];change(n,0);if(n.row)n.row.selected=true;}rebuild();};
+set.onClick=function(){var a=list.selection;if(!a)return;if(a.node)a=[a];for(var i=0;i<a.length;i++)change(a[i].node,mode.selection.index);rebuild();};
+function all(m){for(var i=0;i<nodes.length;i++)change(nodes[i],m);rebuild();}merge.onClick=function(){all(0);};separate.onClick=function(){all(1);};skip.onClick=function(){all(3);};
+list.onDoubleClick=function(){var a=list.selection;if(a&&a.node)a=[a];if(a&&a.length===1){var n=a[0].node;change(n,n.group?(n.mode+1)%4:(n.mode===3?0:3));rebuild();}};
+list.helpTip='Select one or more rows and Apply. Double-click cycles mode. Parent Merge or Skip overrides child settings.';
+w.add('statictext',undefined,'Parent Merge/Skip overrides child modes. Double-click a row to change mode.');
+var b=w.add('group');b.alignment='right';var preview=b.add('button',undefined,'Preview');b.add('button',undefined,'Cancel',{name:'cancel'});var go=b.add('button',undefined,'Export PNG',{name:'ok'});
+preview.onClick=function(){rebuild();var p=new Window('dialog','Export preview');var t=p.add('edittext',undefined,'',{multiline:true,scrolling:true,readonly:true});t.preferredSize=[550,350];var a=[];for(var i=0;i<jobs.length;i++)a.push((folders.value&&jobs[i].path.length?jobs[i].path.join('/')+'/':'')+jobs[i].name+'.png');t.text=a.join('\n');p.add('button',undefined,'Close',{name:'ok'});p.show();};
+go.onClick=function(){rebuild();if(!jobs.length){alert('No exportable items.');return;}w.close(1);};
+if(w.show()!==1)return;var out=Folder.selectDialog('Choose PNG output folder');if(!out)return;
+function bind(a,c){if(a.length!==c.layers.length)throw Error('Layer structure changed.');for(var i=0;i<a.length;i++){var n=a[i];n.layer=c.layers[i];if(n.layer.visible)current[n.id]=n;if(n.group)bind(n.children,n.layer);}}
+function subtree(n,d){d[n.id]=n;for(var i=0;i<n.children.length;i++)if(n.children[i].visible)subtree(n.children[i],d);}
+function include(n,d){subtree(n,d);for(var i=0;i<n.clips.length;i++)if(n.clips[i].visible)subtree(n.clips[i],d);}
+function apply(n){var d={};include(n,d);var p=n.parent;while(p){d[p.id]=p;for(var i=0;i<p.clips.length;i++)if(p.clips[i].visible)subtree(p.clips[i],d);p=p.parent;}for(var k in current)if(!d[k])current[k].layer.visible=false;for(var k in d)if(!current[k])d[k].layer.visible=true;current=d;}
+function file(n){var f=out;if(folders.value)for(var i=0;i<n.path.length;i++){f=new Folder(f.fsName+'/'+n.path[i]);if(!f.exists&&!f.create())throw Error('Cannot create folder '+f.fsName);}var j=0,x;do{x=new File(f.fsName+'/'+n.name+(j?'_'+j:'')+'.png');j++;}while(x.exists);return x;}
+var start=new Date().getTime();try{app.displayDialogs=DialogModes.NO;doc=src.duplicate('NEXFX_TEMP');try{doc.backgroundLayer.isBackgroundLayer=false;}catch(e){}bind(roots,doc);progress=new Window('palette','NEXFX | Exporting');progress.alignChildren='fill';var status=progress.add('statictext',undefined,'Preparing');status.preferredSize.width=420;var bar=progress.add('progressbar',undefined,0,jobs.length);bar.preferredSize.width=420;var stop=progress.add('button',undefined,'Cancel after current PNG');stop.onClick=function(){cancelled=true;stop.enabled=false;};progress.show();var png=new PNGSaveOptions();png.compression=[0,3,9][speed.selection.index];png.interlaced=false;for(var i=0;i<jobs.length&&!cancelled;i++){apply(jobs[i]);doc.saveAs(file(jobs[i]),png,true,Extension.LOWERCASE);done++;bar.value=done;var sec=(new Date().getTime()-start)/1000;status.text=done+'/'+jobs.length+' | '+Math.round(sec)+'s | ETA '+Math.round(sec/done*(jobs.length-done))+'s';progress.update();}}catch(e){error=e.message;}finally{try{if(progress)progress.close();}catch(e){}try{if(doc)doc.close(SaveOptions.DONOTSAVECHANGES);}catch(e){}app.activeDocument=src;app.displayDialogs=old;}
+alert('NEXFX | '+(error?'Stopped':cancelled?'Cancelled':'Complete')+'\nExported '+done+'/'+jobs.length+' PNG files\nTime: '+Math.round((new Date().getTime()-start)/1000)+'s'+(error?'\n'+error:''));if(open.value&&done)out.execute();
+})();
